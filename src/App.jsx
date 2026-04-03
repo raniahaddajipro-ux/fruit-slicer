@@ -6,6 +6,7 @@ import HUD from "./components/HUD";
 import Overlay from "./components/Overlay";
 import Btn from "./components/Btn";
 
+// ─── Shared title style ────────────────────────────────────────────────────────
 const titleStyle = {
   fontFamily: "Impact, sans-serif",
   fontWeight: 900,
@@ -19,61 +20,44 @@ const titleStyle = {
 /**
  * App — root component.
  *
- * Both canvasRef and videoRef live here so both hooks share the exact same
- * DOM elements. Hook order:
+ * Phase flow:
+ *   "start"  → camera permission prompt + Start button
+ *   "playing"  → game running
+ *   "gameover" → final score + play again
  *
- *   1. useGameLoop — needs canvasRef, produces injectPointer
- *   2. useCamera   — needs canvasRef + injectPointer, produces sendFrame
- *
- * sendFrame is passed to useGameLoop as a prop and kept fresh via a useEffect
- * ref pattern inside that hook — no stale closures, no re-renders needed.
- *
- * The previous version passed { current: null } as canvasRef to useCamera,
- * so initMediaPipe always bailed out silently and the camera prompt never
- * fired. This version passes the real ref to both hooks.
+ * Camera is optional: if denied or MediaPipe fails, mouse/touch takes over
+ * automatically with no interruption to gameplay.
  */
 export default function App() {
   const [phase, setPhase] = useState("start");
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(MAX_LIVES);
 
-  // Shared DOM refs — created once here, passed to both hooks
-  const videoRef  = useRef(null);
-  const canvasRef = useRef(null);
+  // videoRef lives here so both hooks can share it
+  const videoRef = useRef(null);
 
   const handleScore    = useCallback((s) => setScore(s), []);
   const handleLives    = useCallback((l) => setLives(l), []);
   const handleGameOver = useCallback(() => setPhase("gameover"), []);
 
-  // Step 1 — game loop. Needs canvasRef. Produces injectPointer.
-  // sendFrame isn't available yet here, but useGameLoop stores it in a ref
-  // via useEffect so it will always be current by the time the tick fires.
-  const { startGame, injectPointer } = useGameLoop({
-    onScore:    handleScore,
-    onLives:    handleLives,
+  const { canvasRef, startGame, injectPointer } = useGameLoop({
+    onScore: handleScore,
+    onLives: handleLives,
     onGameOver: handleGameOver,
-    videoRef,
-    canvasRef,
-    sendFrame:  null, // will be patched in via the ref pattern below
+    videoRef,  // handed down so the tick can drawImage(video) as background
   });
 
-  // Step 2 — camera. Gets the real canvasRef and the stable injectPointer.
-  const { cameraError, usingCamera, startCamera, sendFrame } = useCamera({
+  const { cameraError, usingCamera, startCamera } = useCamera({
     onPointer: injectPointer,
     canvasRef,
     videoRef,
   });
 
-  // Patch sendFrame into the game loop each render via a ref so the RAF tick
-  // always calls the latest version — no stale closure, no extra re-render.
-  // useGameLoop reads sendFrameRef.current inside its tick callback.
-  const sendFrameRef = useRef(sendFrame);
-  sendFrameRef.current = sendFrame;
-
   const handleStart = useCallback(async () => {
     setScore(0);
     setLives(MAX_LIVES);
-    await startCamera(); // asks for permission + inits MediaPipe
+    // Kick off camera (non-blocking — falls back to mouse if denied)
+    await startCamera();
     setPhase("playing");
     startGame();
   }, [startCamera, startGame]);
@@ -98,15 +82,21 @@ export default function App() {
         userSelect: "none",
       }}
     >
-      {/* Hidden video — fed by getUserMedia, drawn onto canvas by the game loop */}
-      <video ref={videoRef} playsInline muted style={{ display: "none" }} />
+      {/* Hidden video element — camera feed drawn onto canvas by the game loop */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        style={{ display: "none" }}
+      />
 
-      {/* Canvas — always mounted so ResizeObserver stays active */}
+      {/* Game canvas — always mounted so ResizeObserver stays active */}
       <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
 
+      {/* HUD */}
       {phase === "playing" && <HUD score={score} lives={lives} />}
 
-      {/* Input mode badge */}
+      {/* Camera / input mode badge */}
       {phase === "playing" && (
         <div
           style={{
@@ -149,7 +139,7 @@ export default function App() {
         </div>
       )}
 
-      {/* ── Start screen ───────────────────────────────────────────────── */}
+      {/* ── Start screen ─────────────────────────────────────────────────── */}
       {phase === "start" && (
         <Overlay>
           <div style={{ fontSize: 38, letterSpacing: 8 }}>🍉 🍊 🍋 🍎 🍇</div>
@@ -171,6 +161,7 @@ export default function App() {
             No camera? Mouse works too. Miss 3 fruits — game over!
           </p>
 
+          {/* Input mode icons */}
           <div style={{ display: "flex", gap: 24, marginTop: 4 }}>
             {[
               { icon: "✋", label: "Index finger" },
@@ -203,7 +194,7 @@ export default function App() {
         </Overlay>
       )}
 
-      {/* ── Game Over screen ─────────────────────────────────────────────── */}
+      {/* ── Game Over screen ──────────────────────────────────────────────── */}
       {phase === "gameover" && (
         <Overlay>
           <div style={{ fontSize: 36, letterSpacing: 6 }}>💔 💔 💔</div>

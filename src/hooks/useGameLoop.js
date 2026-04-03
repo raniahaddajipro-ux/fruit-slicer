@@ -22,36 +22,30 @@ import {
 /**
  * useGameLoop
  *
- * canvasRef comes from App (shared with useCamera — fixes camera never firing).
- * sendFrame comes from useCamera and is stored in a ref so the RAF tick always
- * calls the latest version without stale closures or re-renders.
+ * Returns { canvasRef, startGame, injectPointer }
  *
- * Returns { startGame, injectPointer }
+ * injectPointer({ x, y }) is called by useCamera every MediaPipe frame
+ * with the fingertip position — feeds the same pointer state as the mouse.
  */
-export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef, sendFrame }) {
-  const rafRef       = useRef(null);
-  const tickRef      = useRef(null);
-  const sendFrameRef = useRef(sendFrame);
-
-  // Keep sendFrameRef current every render — same pattern as onPointerRef
-  useEffect(() => {
-    sendFrameRef.current = sendFrame;
-  });
+export function useGameLoop({ onScore, onLives, onGameOver, videoRef }) {
+  const canvasRef = useRef(null);
+  const rafRef = useRef(null);
+  const tickRef = useRef(null);
 
   // eslint-disable-next-line react-hooks/immutability
   const gs = useRef({
-    fruits:        [],
-    trail:         [],
-    particles:     [],
-    popups:        [],
-    pointer:       null,
-    prevPointer:   null,
-    score:         0,
-    lives:         MAX_LIVES,
-    spawnTimer:    0,
+    fruits: [],
+    trail: [],
+    particles: [],
+    popups: [],
+    pointer: null,
+    prevPointer: null,
+    score: 0,
+    lives: MAX_LIVES,
+    spawnTimer: 0,
     spawnInterval: 125,
-    frame:         0,
-    running:       false,
+    frame: 0,
+    running: false,
   });
 
   // ── Keep canvas pixel-perfect ──────────────────────────────────────────
@@ -59,16 +53,16 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ro = new ResizeObserver(() => {
-      canvas.width  = canvas.offsetWidth;
+      canvas.width = canvas.offsetWidth;
       canvas.height = canvas.offsetHeight;
     });
     ro.observe(canvas);
-    canvas.width  = canvas.offsetWidth;
+    canvas.width = canvas.offsetWidth;
     canvas.height = canvas.offsetHeight;
     return () => ro.disconnect();
-  }, [canvasRef]);
+  }, []);
 
-  // ── Mouse / touch fallback ─────────────────────────────────────────────
+  // ── Mouse / touch (used when no camera or as fallback) ─────────────────
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -77,7 +71,7 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
     const move = (x, y) => {
       if (!state.running) return;
       state.prevPointer = state.pointer;
-      state.pointer     = { x, y };
+      state.pointer = { x, y };
       state.trail.push({ x, y, t: Date.now() });
     };
 
@@ -85,30 +79,33 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
     const onTouch = (e) => {
       e.preventDefault();
       const rect = canvas.getBoundingClientRect();
-      const t    = e.touches[0];
+      const t = e.touches[0];
       move(t.clientX - rect.left, t.clientY - rect.top);
     };
     const onLeave = () => {
       state.prevPointer = null;
-      state.pointer     = null;
+      state.pointer = null;
     };
 
-    canvas.addEventListener("mousemove",  onMouse);
-    canvas.addEventListener("touchmove",  onTouch, { passive: false });
+    canvas.addEventListener("mousemove", onMouse);
+    canvas.addEventListener("touchmove", onTouch, { passive: false });
     canvas.addEventListener("mouseleave", onLeave);
     return () => {
-      canvas.removeEventListener("mousemove",  onMouse);
-      canvas.removeEventListener("touchmove",  onTouch);
+      canvas.removeEventListener("mousemove", onMouse);
+      canvas.removeEventListener("touchmove", onTouch);
       canvas.removeEventListener("mouseleave", onLeave);
     };
-  }, [canvasRef]);
+  }, []);
 
-  // ── injectPointer — called by useCamera via onPointerRef ────────────────
+  /**
+   * injectPointer — fed by MediaPipe hand tracking every frame.
+   * Identical logic to the mouse handler above.
+   */
   const injectPointer = useCallback(({ x, y }) => {
     const state = gs.current;
     if (!state.running) return;
     state.prevPointer = state.pointer;
-    state.pointer     = { x, y };
+    state.pointer = { x, y };
     state.trail.push({ x, y, t: Date.now() });
   }, []);
 
@@ -123,24 +120,20 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
   const tick = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx   = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d");
     const state = gs.current;
     if (!state.running) return;
 
     rafRef.current = requestAnimationFrame(tickRef.current);
     state.frame++;
 
-    const CW  = canvas.width;
-    const CH  = canvas.height;
+    const CW = canvas.width;
+    const CH = canvas.height;
     const now = Date.now();
 
     drawBackground(ctx, CW, CH, videoRef?.current ?? null);
 
-    // Drive MediaPipe from our RAF — one loop, no competing animation frames
-    // sendFrameRef.current is always fresh (updated each render via useEffect)
-    sendFrameRef.current?.();
-
-    // ── Spawn ────────────────────────────────────────────────────────────
+    // Spawn
     state.spawnTimer++;
     if (state.spawnTimer >= state.spawnInterval) {
       state.fruits.push(makeFruit(CW, CH));
@@ -149,20 +142,13 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
           if (state.running) state.fruits.push(makeFruit(CW, CH));
         }, 270);
       }
-      state.spawnTimer    = 0;
+      state.spawnTimer = 0;
       state.spawnInterval = Math.max(50, state.spawnInterval - 0.55);
     }
 
-    // ── Trail — in-place cleanup, zero allocation ────────────────────────
-    {
-      let w = 0;
-      for (let i = 0; i < state.trail.length; i++) {
-        if (now - state.trail[i].t < 300) state.trail[w++] = state.trail[i];
-      }
-      state.trail.length = w;
-    }
+    state.trail = state.trail.filter((p) => now - p.t < 300);
 
-    // ── Slice detection ──────────────────────────────────────────────────
+    // Slice detection
     if (state.pointer && state.prevPointer) {
       const { x: px, y: py } = state.prevPointer;
       const { x: cx, y: cy } = state.pointer;
@@ -183,7 +169,7 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
       }
     }
 
-    // ── Physics update ───────────────────────────────────────────────────
+    // Physics update
     for (const fruit of state.fruits) {
       if (!fruit.sliced) {
         stepFruit(fruit);
@@ -199,60 +185,42 @@ export function useGameLoop({ onScore, onLives, onGameOver, videoRef, canvasRef,
         if (fruit.halves.every((h) => h.alpha <= 0)) fruit.alive = false;
       }
     }
+    state.fruits = state.fruits.filter((f) => f.alive);
 
-    // ── In-place fruit cleanup — zero allocation ──────────────────────────
-    {
-      let w = 0;
-      for (let i = 0; i < state.fruits.length; i++) {
-        if (state.fruits[i].alive) state.fruits[w++] = state.fruits[i];
-      }
-      state.fruits.length = w;
-    }
-
-    // ── Particle step + in-place cleanup — zero allocation ────────────────
     for (const p of state.particles) stepParticle(p);
-    {
-      let w = 0;
-      for (let i = 0; i < state.particles.length; i++) {
-        if (state.particles[i].alpha > 0) state.particles[w++] = state.particles[i];
-      }
-      state.particles.length = w;
-    }
-
-    // Popups are few and short-lived — filter is fine
+    state.particles = state.particles.filter((p) => p.alpha > 0);
     state.popups = state.popups.filter((p) => now - p.t < 1000);
 
-    // ── Draw ─────────────────────────────────────────────────────────────
     drawParticles(ctx, state.particles);
     for (const fruit of state.fruits) drawFruit(ctx, fruit);
     drawTrail(ctx, state.trail);
     drawCursor(ctx, state.pointer);
     drawPopups(ctx, state.popups);
     if (state.lives === 1) drawDangerFlash(ctx, CW, CH, state.frame);
-  }, [canvasRef, endGame, onScore, onLives, videoRef]);
+  }, [endGame, onScore, onLives]);
 
   tickRef.current = tick;
 
   // ── Start / restart ─────────────────────────────────────────────────────
   const startGame = useCallback(() => {
-    const state         = gs.current;
-    state.fruits        = [];
-    state.trail         = [];
-    state.particles     = [];
-    state.popups        = [];
-    state.pointer       = null;
-    state.prevPointer   = null;
-    state.score         = 0;
-    state.lives         = MAX_LIVES;
-    state.spawnTimer    = 80;
+    const state = gs.current;
+    state.fruits = [];
+    state.trail = [];
+    state.particles = [];
+    state.popups = [];
+    state.pointer = null;
+    state.prevPointer = null;
+    state.score = 0;
+    state.lives = MAX_LIVES;
+    state.spawnTimer = 80;
     state.spawnInterval = 125;
-    state.frame         = 0;
-    state.running       = true;
+    state.frame = 0;
+    state.running = true;
     cancelAnimationFrame(rafRef.current);
     rafRef.current = requestAnimationFrame(tickRef.current);
   }, []);
 
   useEffect(() => () => cancelAnimationFrame(rafRef.current), []);
 
-  return { startGame, injectPointer };
+  return { canvasRef, startGame, injectPointer };
 }
